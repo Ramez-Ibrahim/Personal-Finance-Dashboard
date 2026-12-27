@@ -1,3 +1,4 @@
+from uuid import uuid4
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -13,7 +14,7 @@ class DashboardTests(TestCase):
         self.client.force_login(self.user)
         self.category = Category.objects.create(user=self.user, name='Food')
         self.budget = dict(category=self.category.pk, amount='50', month='2027-01')
-        self.expense = dict(category=self.category.pk, amount='5', date='2027-01-01', type='EXPENSE')
+        self.expense = dict(submission_id=uuid4(), revision=1, category=self.category.pk, amount='5', date='2027-01-01', type='EXPENSE')
 
     def test_amounts(self):
         for url, data in [('/budgets/', self.budget), ('/transaction/add/', self.expense)]:
@@ -67,7 +68,7 @@ class DashboardTests(TestCase):
 
     def test_full_history_and_totals(self):
         for i in range(22):
-            self.client.post('/transaction/add/', dict(self.expense, description=f'Entry {i}'))
+            self.client.post('/transaction/add/', dict(self.expense, submission_id=uuid4(), description=f'Entry {i}'))
         other = User.objects.create_user('other')
         Transaction.objects.create(user=other, type='INCOME', amount=75)
         first = self.client.get('/')
@@ -88,3 +89,41 @@ class DashboardTests(TestCase):
             total = -113 if action == 'edit' else -105
             self.assertEqual(self.client.get('/?page=2').context['net_balance'], total)
         self.assertContains(self.client.get('/?page=99'), 'Page 2 of 2')
+
+    def test_retries_and_intentional_repeats(self):
+        url = '/transaction/add/'
+        for expected in (1, 2):
+            form = self.client.get(url).context['form']
+            token = form['submission_id'].value()
+            data = dict(self.expense, submission_id=token)
+            for _ in range(2):
+                self.assertEqual(self.client.post(url, data).status_code, 302)
+            self.assertEqual(Transaction.objects.count(), expected)
+            self.assertEqual(self.client.get('/').context['net_balance'], -5 * expected)
+        self.assertContains(self.client.post(url, dict(data, amount='12')), 'already submitted')
+        self.assertEqual(Transaction.objects.count(), 2)
+
+    def test_stale_edit(self):
+        self.client.post('/transaction/add/', self.expense)
+        entry = Transaction.objects.get()
+        url = f'/transactions/edit/{entry.pk}/'
+        first, second = [self.client.get(url).context['form']['revision'].value() for _ in range(2)]
+        self.assertEqual(self.client.post(url, dict(self.expense, revision=first, amount='55')).status_code, 302)
+        response = self.client.post(url, dict(self.expense, revision=second, description='Late'))
+        self.assertContains(response, 'Your changes were not saved')
+        entry.refresh_from_db()
+        self.assertEqual(entry.amount, 55)
+        self.assertNotEqual(entry.description, 'Late')
+        self.assertEqual(entry.revision, 2)
+
+    def test_amount_error_and_retry(self):
+        url = '/transaction/add/'
+        form = self.client.get(url).context['form']
+        token = form['submission_id'].value()
+        data = dict(self.expense, submission_id=token)
+        response = self.client.post(url, dict(data, amount='100000000.00'))
+        self.assertContains(response, 'Ensure that there are no more than 10 digits')
+        self.assertContains(response, str(token))
+        self.assertFalse(Transaction.objects.exists())
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertEqual(Transaction.objects.count(), 1)

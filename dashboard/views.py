@@ -11,7 +11,7 @@ from django.contrib.auth.decorators import login_required # Import the decorator
 from .models import Transaction, Category, Budget
 from .forms import TransactionForm, CategoryForm, BudgetForm
 from django.db import DatabaseError, transaction as db_transaction
-from django.db.models import Sum, Case, When, DecimalField
+from django.db.models import F, Sum, Case, When, DecimalField
 from decimal import Decimal
 from django.http import JsonResponse
 from django.db.models.functions import TruncMonth
@@ -95,10 +95,16 @@ def add_transaction(request):
     if request.method == 'POST':
         form = TransactionForm(request.POST, user=request.user)
         if form.is_valid():
-            transaction = form.save(commit=False)
-            transaction.user = request.user
-            transaction.save()
-            return redirect('index')
+            # The unique constraint also covers simultaneous retries.
+            values = {key: getattr(form.instance, key) for key in form.Meta.fields}
+            entry, created = Transaction.objects.get_or_create(
+                submission_id=form.cleaned_data['submission_id'],
+                defaults=dict(values, user=request.user),
+            )
+            if created or (entry.user_id == request.user.pk and all(
+                    getattr(entry, key) == value for key, value in values.items())):
+                return redirect('index')
+            form.add_error(None, 'This form was already submitted. Open Add Transaction for a new entry.')
     else:
         form = TransactionForm(user=request.user)
 
@@ -156,8 +162,15 @@ def edit_transaction(request, transaction_id):
         # Pass the instance to the form to pre-fill it with existing data
         form = TransactionForm(request.POST, user=request.user, instance=transaction)
         if form.is_valid():
-            form.save()
-            return history_redirect(request) # Redirect to dashboard after saving
+            # Compare and increment in one SQL statement so only one editor wins.
+            updated = Transaction.objects.filter(
+                pk=transaction.pk, user=request.user, revision=form.cleaned_data['revision']
+            ).update(revision=F('revision') + 1, **{
+                key: getattr(form.instance, key) for key in form.Meta.fields
+            })
+            if updated:
+                return history_redirect(request)
+            form.add_error(None, 'This transaction changed after you opened it. Your changes were not saved. Reopen it to review the latest values.')
     else:
         # On GET, create a form pre-filled with the transaction's data
         form = TransactionForm(user=request.user, instance=transaction)

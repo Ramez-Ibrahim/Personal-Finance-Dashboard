@@ -1,4 +1,5 @@
 # dashboard/forms.py
+from uuid import uuid4
 from django import forms
 from .models import Transaction, Category, Budget
 
@@ -17,6 +18,13 @@ class TransactionForm(forms.ModelForm):
         user = kwargs.pop('user', None) 
         super(TransactionForm, self).__init__(*args, **kwargs)
         
+        if self.instance.pk:
+            self.fields['revision'] = forms.IntegerField(
+                min_value=1, initial=self.instance.revision, widget=forms.HiddenInput)
+        else:
+            self.fields['submission_id'] = forms.UUIDField(
+                initial=uuid4, widget=forms.HiddenInput)
+
         # If a user is passed in, filter the category queryset
         if user:
             self.fields['category'].queryset = Category.objects.filter(user=user)

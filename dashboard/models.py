@@ -36,6 +36,10 @@ class Transaction(models.Model):
     # Each transaction belongs to a single user
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     
+    # Existing entries have no originating form submission.
+    submission_id = models.UUIDField(null=True, unique=True, editable=False)
+    revision = models.PositiveIntegerField(default=1, editable=False)
+
     # The type of transaction: Income or Expense
     type = models.CharField(max_length=7, choices=TRANSACTION_TYPE_CHOICES)
     
