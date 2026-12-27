@@ -1,0 +1,266 @@
+# dashboard/views.py
+
+from django.shortcuts import render, redirect, get_object_or_404
+from django.contrib.auth import login
+from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.decorators import login_required # Import the decorator
+from .models import Transaction, Category, Budget
+from .forms import TransactionForm, CategoryForm, BudgetForm
+from django.db.models import Sum, Case, When, DecimalField
+from decimal import Decimal
+from django.http import JsonResponse
+from django.db.models.functions import TruncMonth
+from datetime import datetime
+
+
+# Protect the index view
+@login_required
+def index(request):
+    """The main dashboard view with budget progress."""
+    user = request.user
+    
+    # --- Transaction Totals and Recent Transactions (Same as before) ---
+    user_transactions = Transaction.objects.filter(user=user)
+    income_result = user_transactions.filter(type='INCOME').aggregate(total=Sum('amount'))
+    expense_result = user_transactions.filter(type='EXPENSE').aggregate(total=Sum('amount'))
+    total_income = income_result['total'] or Decimal('0.00')
+    total_expenses = expense_result['total'] or Decimal('0.00')
+    net_balance = total_income - total_expenses
+    recent_transactions = user_transactions.order_by('-date')[:20]
+
+    # --- Budget Calculation Logic ---
+    current_date = datetime.now()
+    # Get all budgets for the current month
+    budgets = Budget.objects.filter(
+        user=user, 
+        month__year=current_date.year,
+        month__month=current_date.month
+    )
+
+    budget_progress_list = []
+    for budget in budgets:
+        # Get total expenses for the budget's category in the current month
+        spent = user_transactions.filter(
+            type='EXPENSE',
+            category=budget.category,
+            date__year=current_date.year,
+            date__month=current_date.month
+        ).aggregate(total_spent=Sum('amount'))['total_spent'] or Decimal('0.00')
+        
+        remaining = budget.amount - spent
+        # Calculate progress percentage, ensuring we don't divide by zero
+        progress_percent = (spent / budget.amount * 100) if budget.amount > 0 else 0
+        
+        budget_progress_list.append({
+            'category_name': budget.category.name,
+            'budget_amount': budget.amount,
+            'spent': spent,
+            'remaining': remaining,
+            'progress_percent': round(progress_percent, 2),
+        })
+
+    context = {
+        'transactions': recent_transactions,
+        'total_income': total_income,
+        'total_expenses': total_expenses,
+        'net_balance': net_balance,
+        'budget_progress_list': budget_progress_list, # Add to context
+    }
+    return render(request, 'dashboard/index.html', context)
+
+# Registration View
+def register(request):
+    """Register a new user."""
+    if request.method == 'POST':
+        form = UserCreationForm(request.POST)
+        if form.is_valid():
+            new_user = form.save()
+            login(request, new_user) # Log the user in immediately
+            return redirect('index') # Redirect to the dashboard
+    else:
+        form = UserCreationForm()
+    
+    context = {'form': form}
+    return render(request, 'registration/register.html', context)
+
+@login_required
+def add_transaction(request):
+    """Add a new transaction."""
+    if request.method == 'POST':
+        form = TransactionForm(request.POST, user=request.user)
+        if form.is_valid():
+            transaction = form.save(commit=False)
+            transaction.user = request.user
+            transaction.save()
+            return redirect('index')
+    else:
+        form = TransactionForm(user=request.user)
+
+    context = {'form': form}
+    return render(request, 'dashboard/transaction_form.html', context)
+
+@login_required
+def manage_categories(request):
+    """View to list and add new categories."""
+    if request.method == 'POST':
+        form = CategoryForm(request.POST)
+        if form.is_valid():
+            # Don't save yet, need to add the user
+            category = form.save(commit=False)
+            category.user = request.user
+            category.save()
+            return redirect('manage_categories')
+    else:
+        form = CategoryForm()
+
+    # Get categories for the current user
+    categories = Category.objects.filter(user=request.user).order_by('name')
+    context = {
+        'form': form,
+        'categories': categories,
+    }
+    return render(request, 'dashboard/manage_categories.html', context)
+
+@login_required
+def delete_category(request, category_id):
+    """View to delete a category."""
+    # Ensure the category exists and belongs to the user
+    try:
+        category = Category.objects.get(id=category_id, user=request.user)
+    except Category.DoesNotExist:
+        # Handle case where category does not exist or does not belong to user
+        # (e.g., redirect or show a 404)
+        return redirect('manage_categories') 
+
+    if request.method == 'POST':
+        category.delete()
+        return redirect('manage_categories')
+    
+    # If not a POST request, you might show a confirmation page
+    # For simplicity, we'll redirect, but a confirmation is better UX
+    return redirect('manage_categories')
+
+@login_required
+def edit_transaction(request, transaction_id):
+    """View to edit an existing transaction."""
+    # Get the specific transaction, ensuring it belongs to the logged-in user
+    transaction = get_object_or_404(Transaction, id=transaction_id, user=request.user)
+    
+    if request.method == 'POST':
+        # Pass the instance to the form to pre-fill it with existing data
+        form = TransactionForm(request.POST, user=request.user, instance=transaction)
+        if form.is_valid():
+            form.save()
+            return redirect('index') # Redirect to dashboard after saving
+    else:
+        # On GET, create a form pre-filled with the transaction's data
+        form = TransactionForm(user=request.user, instance=transaction)
+    
+    context = {
+        'form': form,
+        'transaction': transaction, # Pass transaction to use its pk in the template if needed
+    }
+    # We reuse the same template as the "add" view!
+    return render(request, 'dashboard/transaction_form.html', context)
+
+
+@login_required
+def delete_transaction(request, transaction_id):
+    """View to delete a transaction."""
+    # Get the transaction, ensuring it belongs to the user
+    transaction = get_object_or_404(Transaction, id=transaction_id, user=request.user)
+    
+    # We only allow deletion via POST request for security
+    if request.method == 'POST':
+        transaction.delete()
+        return redirect('index')
+    
+    # If it's a GET request, we'll show a confirmation page
+    context = {'transaction': transaction}
+    return render(request, 'dashboard/transaction_confirm_delete.html', context)
+
+@login_required
+def get_chart_data(request):
+    """
+    API endpoint to fetch data for charts.
+    Returns data in JSON format.
+    """
+    user_transactions = Transaction.objects.filter(user=request.user)
+
+    # --- Data for Pie Chart (Expenses by Category) ---
+    expense_by_category = (
+        user_transactions.filter(type='EXPENSE')
+        .values('category__name')
+        .annotate(total=Sum('amount'))
+        .order_by('-total')
+    )
+    
+    pie_chart_labels = [item['category__name'] for item in expense_by_category]
+    pie_chart_data = [item['total'] for item in expense_by_category]
+
+    # --- Data for Bar Chart (Income vs Expense Over Time) ---
+    # Group by month and calculate sums for income and expenses
+    monthly_summary = (
+        user_transactions
+        .annotate(month=TruncMonth('date'))
+        .values('month')
+        .annotate(
+            total_income=Sum(Case(When(type='INCOME', then='amount'), default=Decimal(0), output_field=DecimalField())),
+            total_expense=Sum(Case(When(type='EXPENSE', then='amount'), default=Decimal(0), output_field=DecimalField()))
+        )
+        .order_by('month')
+    )
+    
+    bar_chart_labels = [item['month'].strftime('%b %Y') for item in monthly_summary]
+    income_data = [item['total_income'] for item in monthly_summary]
+    expense_data = [item['total_expense'] for item in monthly_summary]
+
+    return JsonResponse({
+        'pieChart': {
+            'labels': pie_chart_labels,
+            'data': pie_chart_data,
+        },
+        'barChart': {
+            'labels': bar_chart_labels,
+            'incomeData': income_data,
+            'expenseData': expense_data,
+        }
+    })
+
+@login_required
+def manage_budgets(request):
+    """View to list and add new budgets."""
+    if request.method == 'POST':
+        form = BudgetForm(request.POST, user=request.user)
+        if form.is_valid():
+            budget = form.save(commit=False)
+            budget.user = request.user
+            # The 'month' input from the form gives a date object.
+            # We standardize it to the first day of that month.
+            budget.month = budget.month.replace(day=1)
+            try:
+                budget.save()
+            except Exception as e:
+                # Handle potential unique constraint errors gracefully if needed
+                # For now, we just redirect. A more robust solution would
+                # involve passing an error message back to the user.
+                pass
+            return redirect('manage_budgets')
+    else:
+        form = BudgetForm(user=request.user)
+
+    # Fetch all budgets for the user, ordered by most recent month first
+    budgets = Budget.objects.filter(user=request.user).order_by('-month', 'category__name')
+    
+    context = {
+        'form': form,
+        'budgets': budgets,
+    }
+    return render(request, 'dashboard/manage_budgets.html', context)
+@login_required
+def delete_budget(request, budget_id):
+    """View to delete a budget."""
+    budget = get_object_or_404(Budget, id=budget_id, user=request.user)
+    if request.method == 'POST':
+        budget.delete()
+    return redirect('manage_budgets')
