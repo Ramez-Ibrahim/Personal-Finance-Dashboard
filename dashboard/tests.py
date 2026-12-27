@@ -47,3 +47,44 @@ class DashboardTests(TestCase):
             response = self.client.post('/budgets/', self.budget)
         self.assertContains(response, 'Could not save the budget')
         self.assertFalse(Budget.objects.exists())
+
+    def test_category_deletion_preserves_linked_records(self):
+        url = f'/categories/delete/{self.category.pk}/'
+        self.client.post('/budgets/', self.budget)
+        self.client.post('/budgets/', dict(self.budget, month='2027-02'))
+        response = self.client.post(url, follow=True)
+        self.assertContains(response, 'Cannot delete')
+        self.assertEqual(Budget.objects.filter(category=self.category).count(), 2)
+        self.client.post('/transaction/add/', self.expense)
+        self.client.post(url)
+        self.assertEqual(Budget.objects.count(), 2)
+        Budget.objects.all().delete()
+        self.assertContains(self.client.post(url, follow=True), 'Cannot delete')
+        self.assertEqual(Transaction.objects.get().category, self.category)
+        Transaction.objects.all().delete()
+        self.client.post(url)
+        self.assertFalse(Category.objects.exists())
+
+    def test_full_history_and_totals(self):
+        for i in range(22):
+            self.client.post('/transaction/add/', dict(self.expense, description=f'Entry {i}'))
+        other = User.objects.create_user('other')
+        Transaction.objects.create(user=other, type='INCOME', amount=75)
+        first = self.client.get('/')
+        second = self.client.get('/?page=2')
+        self.assertContains(first, '?page=2#transactions')
+        self.assertContains(second, 'Page 2 of 2')
+        self.assertContains(second, '?page=1#transactions')
+        self.assertEqual(second.context['net_balance'], -110)
+        rows = list(first.context['transactions']) + list(second.context['transactions'])
+        self.assertEqual(rows, list(Transaction.objects.filter(user=self.user).order_by('-pk')))
+        self.assertEqual(len(first.context['transactions']), 20)
+        self.assertEqual(len(second.context['transactions']), 2)
+        for action in ('edit', 'delete'):
+            link = f'/transactions/{action}/{rows[-1].pk}/?page=2'
+            self.assertContains(second, link)
+            response = self.client.post(link, dict(self.expense, amount='8'))
+            self.assertEqual(response.url, '/?page=2#transactions')
+            total = -113 if action == 'edit' else -105
+            self.assertEqual(self.client.get('/?page=2').context['net_balance'], total)
+        self.assertContains(self.client.get('/?page=99'), 'Page 2 of 2')

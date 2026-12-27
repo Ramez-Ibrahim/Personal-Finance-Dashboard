@@ -1,5 +1,9 @@
 # dashboard/views.py
 
+from django.contrib import messages
+from django.core.paginator import Paginator
+from django.db.models.deletion import RestrictedError
+from django.urls import reverse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login
 from django.contrib.auth.forms import UserCreationForm
@@ -20,14 +24,15 @@ def index(request):
     """The main dashboard view with budget progress."""
     user = request.user
     
-    # --- Transaction Totals and Recent Transactions (Same as before) ---
+    # Totals cover the complete history, independent of the current page.
     user_transactions = Transaction.objects.filter(user=user)
     income_result = user_transactions.filter(type='INCOME').aggregate(total=Sum('amount'))
     expense_result = user_transactions.filter(type='EXPENSE').aggregate(total=Sum('amount'))
     total_income = income_result['total'] or Decimal('0.00')
     total_expenses = expense_result['total'] or Decimal('0.00')
     net_balance = total_income - total_expenses
-    recent_transactions = user_transactions.order_by('-date')[:20]
+    history = user_transactions.select_related('category').order_by('-date', '-pk')
+    transactions = Paginator(history, 20).get_page(request.GET.get('page'))
 
     # --- Budget Calculation Logic ---
     current_date = datetime.now()
@@ -61,7 +66,7 @@ def index(request):
         })
 
     context = {
-        'transactions': recent_transactions,
+        'transactions': transactions,
         'total_income': total_income,
         'total_expenses': total_expenses,
         'net_balance': net_balance,
@@ -125,22 +130,21 @@ def manage_categories(request):
 
 @login_required
 def delete_category(request, category_id):
-    """View to delete a category."""
-    # Ensure the category exists and belongs to the user
-    try:
-        category = Category.objects.get(id=category_id, user=request.user)
-    except Category.DoesNotExist:
-        # Handle case where category does not exist or does not belong to user
-        # (e.g., redirect or show a 404)
-        return redirect('manage_categories') 
-
     if request.method == 'POST':
-        category.delete()
-        return redirect('manage_categories')
-    
-    # If not a POST request, you might show a confirmation page
-    # For simplicity, we'll redirect, but a confirmation is better UX
+        category = get_object_or_404(Category, pk=category_id, user=request.user)
+        try:
+            category.delete()
+        except RestrictedError:
+            messages.warning(request, f'Cannot delete “{category.name}” because a transaction or budget still uses it. No records were changed.')
     return redirect('manage_categories')
+
+
+def history_redirect(request):
+    page = request.GET.get('page', '')
+    if page.isdecimal():
+        return redirect(f"{reverse('index')}?page={page}#transactions")
+    return redirect('index')
+
 
 @login_required
 def edit_transaction(request, transaction_id):
@@ -153,7 +157,7 @@ def edit_transaction(request, transaction_id):
         form = TransactionForm(request.POST, user=request.user, instance=transaction)
         if form.is_valid():
             form.save()
-            return redirect('index') # Redirect to dashboard after saving
+            return history_redirect(request) # Redirect to dashboard after saving
     else:
         # On GET, create a form pre-filled with the transaction's data
         form = TransactionForm(user=request.user, instance=transaction)
@@ -175,7 +179,7 @@ def delete_transaction(request, transaction_id):
     # We only allow deletion via POST request for security
     if request.method == 'POST':
         transaction.delete()
-        return redirect('index')
+        return history_redirect(request)
     
     # If it's a GET request, we'll show a confirmation page
     context = {'transaction': transaction}

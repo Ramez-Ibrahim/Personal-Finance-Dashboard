@@ -45,11 +45,9 @@ class Transaction(models.Model):
     # The date the transaction occurred, defaults to the current time
     date = models.DateField(default=timezone.now)
     
-    # The category of the transaction. It's linked to the Category model.
-    # on_delete=models.SET_NULL means if a category is deleted, the transaction's
-    # category is set to NULL, not deleted itself.
-    category = models.ForeignKey(Category, on_delete=models.SET_NULL, null=True, blank=True)
-    
+    # Keep existing category assignments when a category is in use.
+    category = models.ForeignKey(Category, on_delete=models.RESTRICT, null=True, blank=True)
+
     # An optional description for the transaction
     description = models.TextField(blank=True, null=True)
 
@@ -69,7 +67,7 @@ class Transaction(models.Model):
 class Budget(models.Model):
     # A budget is tied to a user and a specific category
     user = models.ForeignKey(User, on_delete=models.CASCADE)
-    category = models.ForeignKey(Category, on_delete=models.CASCADE)
+    category = models.ForeignKey(Category, on_delete=models.RESTRICT)
     
     # The budget amount for the month
     amount = models.DecimalField(max_digits=10, decimal_places=2)
