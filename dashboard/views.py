@@ -6,6 +6,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.decorators import login_required # Import the decorator
 from .models import Transaction, Category, Budget
 from .forms import TransactionForm, CategoryForm, BudgetForm
+from django.db import DatabaseError, transaction as db_transaction
 from django.db.models import Sum, Case, When, DecimalField
 from decimal import Decimal
 from django.http import JsonResponse
@@ -105,11 +106,12 @@ def manage_categories(request):
     if request.method == 'POST':
         form = CategoryForm(request.POST)
         if form.is_valid():
-            # Don't save yet, need to add the user
-            category = form.save(commit=False)
-            category.user = request.user
-            category.save()
-            return redirect('manage_categories')
+            _, created = Category.objects.get_or_create(
+                user=request.user, name=form.cleaned_data['name']
+            )
+            if created:
+                return redirect('manage_categories')
+            form.add_error('name', 'You already have a category with this name.')
     else:
         form = CategoryForm()
 
@@ -233,19 +235,20 @@ def manage_budgets(request):
     if request.method == 'POST':
         form = BudgetForm(request.POST, user=request.user)
         if form.is_valid():
-            budget = form.save(commit=False)
-            budget.user = request.user
-            # The 'month' input from the form gives a date object.
-            # We standardize it to the first day of that month.
-            budget.month = budget.month.replace(day=1)
             try:
-                budget.save()
-            except Exception as e:
-                # Handle potential unique constraint errors gracefully if needed
-                # For now, we just redirect. A more robust solution would
-                # involve passing an error message back to the user.
-                pass
-            return redirect('manage_budgets')
+                with db_transaction.atomic():
+                    _, created = Budget.objects.get_or_create(
+                        user=request.user,
+                        category=form.cleaned_data['category'],
+                        month=form.cleaned_data['month'].replace(day=1),
+                        defaults={'amount': form.cleaned_data['amount']},
+                    )
+            except DatabaseError:
+                form.add_error(None, 'Could not save the budget. Please try again.')
+            else:
+                if created:
+                    return redirect('manage_budgets')
+                form.add_error(None, 'A budget already exists for this category and month.')
     else:
         form = BudgetForm(user=request.user)
 

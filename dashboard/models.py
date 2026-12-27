@@ -3,7 +3,12 @@
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
-from decimal import Decimal
+from django.core.exceptions import ValidationError
+
+
+def validate_amount(amount):
+    if amount is not None and amount <= 0:
+        raise ValidationError("Amount must be greater than zero.")
 
 # A model for transaction categories (e.g., Groceries, Rent, Salary)
 class Category(models.Model):
@@ -53,8 +58,8 @@ class Transaction(models.Model):
 
     # Validation to ensure expense transactions always have a category
     def clean(self):
+        validate_amount(self.amount)
         if self.type == 'EXPENSE' and self.category is None:
-            from django.core.exceptions import ValidationError
             raise ValidationError('Expenses must have a category.')
         if self.type == 'INCOME' and self.category is not None:
             # Optional: you might decide income doesn't need a category
@@ -69,6 +74,9 @@ class Budget(models.Model):
     # The budget amount for the month
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     
+    def clean(self):
+        validate_amount(self.amount)
+
     # We'll use a specific month and year for the budget
     # For simplicity, we'll store just the first day of the month.
     month = models.DateField()
