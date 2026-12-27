@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+    <h1 class="h2">Dashboard</h1>
+    <div class="btn-toolbar mb-2 mb-md-0">
+        <a href="{% url 'add_transaction' %}" class="btn btn-sm btn-outline-primary">Add Transaction</a>
+    </div>
+</div>
+
+<!-- Summary Cards -->
+<div class="row">
+    <div class="col-md-4">
+        <div class="card text-white bg-success mb-3">
+            <div class="card-header">Total Income</div>
+            <div class="card-body">
+                <h5 class="card-title">${{ total_income|floatformat:2 }}</h5>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card text-white bg-danger mb-3">
+            <div class="card-header">Total Expenses</div>
+            <div class="card-body">
+                <h5 class="card-title">${{ total_expenses|floatformat:2 }}</h5>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card text-dark bg-light mb-3">
+            <div class="card-header">Net Balance</div>
+            <div class="card-body">
+                <h5 class="card-title">${{ net_balance|floatformat:2 }}</h5>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Budget Progress Section -->
+{% if budget_progress_list %}
+<div class="row mt-4">
+    <div class="col-12">
+        <h3>This Month's Budget Progress</h3>
+        {% for budget in budget_progress_list %}
+        <div class="mb-3">
+            <div class="d-flex justify-content-between">
+                <span>{{ budget.category_name }}</span>
+                <span>${{ budget.spent|floatformat:2 }} / ${{ budget.budget_amount|floatformat:2 }}</span>
+            </div>
+            <div class="progress" style="height: 20px;">
+                <div class="progress-bar {% if budget.progress_percent > 100 %}bg-danger{% else %}bg-primary{% endif %}" 
+                     role="progressbar" 
+                     style="width: {% if budget.progress_percent > 100 %}100{% else %}{{ budget.progress_percent }}{% endif %}%;" 
+                     aria-valuenow="{{ budget.progress_percent }}" 
+                     aria-valuemin="0" 
+                     aria-valuemax="100">
+                     {{ budget.progress_percent }}%
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
+
+
+<!-- Chart Section -->
+<div class="row mt-4">
+    <div class="col-md-6">
+        <h3>Expenses by Category</h3>
+        <div class="chart-container" style="position: relative; height:40vh; width:100%">
+            <canvas id="expensePieChart"></canvas>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <h3>Income vs. Expenses Over Time</h3>
+        <div class="chart-container" style="position: relative; height:40vh; width:100%">
+            <canvas id="incomeExpenseBarChart"></canvas>
+        </div>
+    </div>
+</div>
+
+
+<!-- Transactions Table -->
+<h2 class="mt-4">Recent Transactions</h2>
+<div class="table-responsive">
+    <table class="table table-striped table-sm">
+        <thead>
+            <tr>
+                <th scope="col">Date</th>
+                <th scope="col">Type</th>
+                <th scope="col">Description</th>
+                <th scope="col">Category</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for transaction in transactions %}
+            <tr>
+                <td>{{ transaction.date }}</td>
+                <td>
+                    {% if transaction.type == 'INCOME' %}
+                        <span class="badge bg-success">Income</span>
+                    {% else %}
+                        <span class="badge bg-danger">Expense</span>
+                    {% endif %}
+                </td>
+                <td>{{ transaction.description|default:"-" }}</td>
+                <td>{{ transaction.category.name|default:"-" }}</td>
+                <td>${{ transaction.amount|floatformat:2 }}</td>
+                <td>
+                    <a href="{% url 'edit_transaction' transaction.id %}" class="btn btn-sm btn-outline-info">Edit</a>
+                    <a href="{% url 'delete_transaction' transaction.id %}" class="btn btn-sm btn-outline-danger">Delete</a>
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="6" class="text-center">No transactions found.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% endblock %}
+
+
+{% block scripts %}
+<!-- Add Chart.js from a CDN -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    // Use Fetch API to get data from our endpoint
+    fetch("{% url 'chart-data' %}")
+        .then(response => response.json())
+        .then(data => {
+            // --- Render Pie Chart ---
+            const pieCtx = document.getElementById('expensePieChart').getContext('2d');
+            if (window.myPieChart instanceof Chart) {
+                window.myPieChart.destroy();
+            }
+            window.myPieChart = new Chart(pieCtx, {
+                type: 'pie',
+                data: {
+                    labels: data.pieChart.labels,
+                    datasets: [{
+                        label: 'Expenses',
+                        data: data.pieChart.data,
+                        backgroundColor: [
+                            '#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0', '#9966FF', '#FF9F40',
+                            '#E7E9ED', '#808080'
+                        ]
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false
+                }
+            });
+
+            // --- Render Bar Chart ---
+            const barCtx = document.getElementById('incomeExpenseBarChart').getContext('2d');
+            if (window.myBarChart instanceof Chart) {
+                window.myBarChart.destroy();
+            }
+            window.myBarChart = new Chart(barCtx, {
+                type: 'bar',
+                data: {
+                    labels: data.barChart.labels,
+                    datasets: [
+                        {
+                            label: 'Income',
+                            data: data.barChart.incomeData,
+                            backgroundColor: 'rgba(75, 192, 192, 0.6)',
+                            borderColor: 'rgba(75, 192, 192, 1)',
+                            borderWidth: 1
+                        },
+                        {
+                            label: 'Expenses',
+                            data: data.barChart.expenseData,
+                            backgroundColor: 'rgba(255, 99, 132, 0.6)',
+                            borderColor: 'rgba(255, 99, 132, 1)',
+                            borderWidth: 1
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true
+                        }
+                    }
+                }
+            });
+        })
+        .catch(error => console.error('Error fetching chart data:', error));
+});
+</script>
+{% endblock %}
