@@ -52,16 +52,28 @@
                 <span>{{ budget.category_name }}</span>
                 <span>${{ budget.spent|floatformat:2 }} / ${{ budget.budget_amount|floatformat:2 }}</span>
             </div>
-            <div class="progress" style="height: 20px;">
-                <div class="progress-bar {% if budget.progress_percent > 100 %}bg-danger{% else %}bg-primary{% endif %}" 
-                     role="progressbar" 
-                     style="width: {% if budget.progress_percent > 100 %}100{% else %}{{ budget.progress_percent }}{% endif %}%;" 
-                     aria-valuenow="{{ budget.progress_percent }}" 
-                     aria-valuemin="0" 
-                     aria-valuemax="100">
-                     {{ budget.progress_percent }}%
+            {% if budget.budget_amount > 0 %}
+                <div class="progress" style="height: 20px;">
+                    <div class="progress-bar {% if budget.progress_percent > 100 %}bg-danger{% else %}bg-primary{% endif %}" 
+                         role="progressbar" 
+                         style="width: {% if budget.progress_percent > 100 %}100{% else %}{{ budget.progress_percent }}{% endif %}%;" 
+                         aria-valuenow="{{ budget.progress_percent }}" 
+                         aria-valuemin="0" 
+                         aria-valuemax="100">
+                         {{ budget.progress_percent }}%
+                    </div>
                 </div>
-            </div>
+            {% else %}
+                <div class="small mt-1">
+                    {% if budget.budget_amount == 0 and budget.spent > 0 %}
+                        <strong class="text-danger">${{ budget.spent|floatformat:2 }} over budget.</strong>
+                    {% elif budget.spent == 0 %}
+                        No spending yet.
+                    {% endif %}
+                    Set a positive budget to see progress.
+                    <a href="{% url 'manage_budgets' %}">Manage budgets</a>
+                </div>
+            {% endif %}
         </div>
         {% endfor %}
     </div>
