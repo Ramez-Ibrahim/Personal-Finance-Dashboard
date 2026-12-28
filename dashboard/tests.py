@@ -1,3 +1,6 @@
+from datetime import date
+from decimal import Decimal
+from django.utils import timezone
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -14,7 +17,7 @@ class DashboardTests(TestCase):
         self.client.force_login(self.user)
         self.category = Category.objects.create(user=self.user, name='Food')
         self.budget = dict(category=self.category.pk, amount='50', month='2027-01')
-        self.expense = dict(submission_id=uuid4(), revision=1, category=self.category.pk, amount='5', date='2027-01-01', type='EXPENSE')
+        self.expense = dict(submission_id=uuid4(), revision=1, category=self.category.pk, amount='5', date=timezone.localdate().isoformat(), type='EXPENSE')
 
     def test_amounts(self):
         for url, data in [('/budgets/', self.budget), ('/transaction/add/', self.expense)]:
@@ -152,3 +155,43 @@ class DashboardTests(TestCase):
         self.assertFalse(Transaction.objects.exists())
         self.client.post(url, dict(self.expense, submission_id=uuid4()))
         self.assertEqual(Transaction.objects.count(), 1)
+
+    @patch('dashboard.views.timezone.localdate', return_value=date(2027, 1, 10))
+    def test_legacy_expense_signs(self, clock):
+        self.client.post('/budgets/', self.budget)
+        for amount in ('-25.50', '10.25'):
+            Transaction.objects.create(user=self.user, category=self.category,
+                                       type='EXPENSE', amount=amount, date=clock.return_value)
+        response = self.client.get('/')
+        self.assertContains(response, 'Treated as spending')
+        self.assertEqual(response.context['total_expenses'], Decimal('35.75'))
+        self.assertEqual(response.context['net_balance'], Decimal('-35.75'))
+        budget = response.context['budget_progress_list'][0]
+        self.assertEqual(budget['remaining'], Decimal('14.25'))
+        self.assertEqual(budget['progress_percent'], Decimal('71.50'))
+        charts = self.client.get('/chart-data/').json()
+        self.assertEqual(Decimal(charts['pieChart']['data'][0]), Decimal('35.75'))
+        self.assertEqual(Decimal(charts['barChart']['expenseData'][0]), Decimal('35.75'))
+        self.assertTrue(Transaction.objects.filter(amount='-25.50').exists())
+
+    @patch('dashboard.views.timezone.localdate', return_value=date(2027, 1, 10))
+    def test_scheduled_entries_only_count_when_due(self, clock):
+        self.client.post('/budgets/', self.budget)
+        for day, kind, amount in [('2027-01-09', 'INCOME', 100), ('2027-01-10', 'EXPENSE', 25),
+                                  ('2027-01-11', 'EXPENSE', 30), ('2027-02-01', 'INCOME', 80)]:
+            Transaction.objects.create(user=self.user, date=day, type=kind, amount=amount,
+                                       category=self.category if kind == 'EXPENSE' else None)
+        response = self.client.get('/')
+        self.assertContains(response, 'Scheduled</span>', count=2)
+        self.assertEqual(response.context['transactions'].paginator.count, 4)
+        self.assertEqual(response.context['net_balance'], 75)
+        self.assertEqual(response.context['budget_progress_list'][0]['spent'], 25)
+        charts = self.client.get('/chart-data/').json()
+        self.assertEqual(charts['barChart']['labels'], ['Jan 2027'])
+        self.assertEqual(Decimal(charts['pieChart']['data'][0]), 25)
+        clock.return_value = date(2027, 1, 11)
+        response = self.client.get('/')
+        self.assertEqual(response.context['net_balance'], 45)
+        self.assertEqual(response.context['budget_progress_list'][0]['spent'], 55)
+        clock.return_value = date(2027, 2, 1)
+        self.assertEqual(self.client.get('/').context['net_balance'], 125)

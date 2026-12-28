@@ -14,8 +14,19 @@ from django.db import DatabaseError, IntegrityError, transaction as db_transacti
 from django.db.models import F, Sum, Case, When, DecimalField
 from decimal import Decimal
 from django.http import JsonResponse
-from django.db.models.functions import TruncMonth
-from datetime import datetime
+from django.db.models.functions import Abs, TruncMonth
+from django.utils import timezone
+
+
+def reporting_transactions(history, today):
+    """Use the expense type for direction and preserve the original stored amount."""
+    return history.filter(date__lte=today).annotate(
+        counted_amount=Case(
+            When(type='EXPENSE', then=Abs('amount')),
+            default=F('amount'),
+            output_field=DecimalField(),
+        )
+    )
 
 
 # Protect the index view
@@ -24,18 +35,18 @@ def index(request):
     """The main dashboard view with budget progress."""
     user = request.user
     
-    # Totals cover the complete history, independent of the current page.
-    user_transactions = Transaction.objects.filter(user=user)
-    income_result = user_transactions.filter(type='INCOME').aggregate(total=Sum('amount'))
-    expense_result = user_transactions.filter(type='EXPENSE').aggregate(total=Sum('amount'))
+    current_date = timezone.localdate()
+    history = Transaction.objects.filter(user=user)
+    user_transactions = reporting_transactions(history, current_date)
+    income_result = user_transactions.filter(type='INCOME').aggregate(total=Sum('counted_amount'))
+    expense_result = user_transactions.filter(type='EXPENSE').aggregate(total=Sum('counted_amount'))
     total_income = income_result['total'] or Decimal('0.00')
     total_expenses = expense_result['total'] or Decimal('0.00')
     net_balance = total_income - total_expenses
-    history = user_transactions.select_related('category').order_by('-date', '-pk')
+    history = history.select_related('category').order_by('-date', '-pk')
     transactions = Paginator(history, 20).get_page(request.GET.get('page'))
 
     # --- Budget Calculation Logic ---
-    current_date = datetime.now()
     # Get all budgets for the current month
     budgets = Budget.objects.filter(
         user=user, 
@@ -51,7 +62,7 @@ def index(request):
             category=budget.category,
             date__year=current_date.year,
             date__month=current_date.month
-        ).aggregate(total_spent=Sum('amount'))['total_spent'] or Decimal('0.00')
+        ).aggregate(total_spent=Sum('counted_amount'))['total_spent'] or Decimal('0.00')
         
         remaining = budget.amount - spent
         # Calculate progress percentage, ensuring we don't divide by zero
@@ -67,6 +78,7 @@ def index(request):
 
     context = {
         'transactions': transactions,
+        'today': current_date,
         'total_income': total_income,
         'total_expenses': total_expenses,
         'net_balance': net_balance,
@@ -216,13 +228,15 @@ def get_chart_data(request):
     API endpoint to fetch data for charts.
     Returns data in JSON format.
     """
-    user_transactions = Transaction.objects.filter(user=request.user)
+    user_transactions = reporting_transactions(
+        Transaction.objects.filter(user=request.user), timezone.localdate()
+    )
 
     # --- Data for Pie Chart (Expenses by Category) ---
     expense_by_category = (
         user_transactions.filter(type='EXPENSE')
         .values('category__name')
-        .annotate(total=Sum('amount'))
+        .annotate(total=Sum('counted_amount'))
         .order_by('-total')
     )
     
@@ -236,8 +250,8 @@ def get_chart_data(request):
         .annotate(month=TruncMonth('date'))
         .values('month')
         .annotate(
-            total_income=Sum(Case(When(type='INCOME', then='amount'), default=Decimal(0), output_field=DecimalField())),
-            total_expense=Sum(Case(When(type='EXPENSE', then='amount'), default=Decimal(0), output_field=DecimalField()))
+            total_income=Sum(Case(When(type='INCOME', then='counted_amount'), default=Decimal(0), output_field=DecimalField())),
+            total_expense=Sum(Case(When(type='EXPENSE', then='counted_amount'), default=Decimal(0), output_field=DecimalField()))
         )
         .order_by('month')
     )
