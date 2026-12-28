@@ -8,9 +8,9 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.decorators import login_required # Import the decorator
-from .models import Transaction, Category, Budget
+from .models import Transaction, Category, Budget, UsedSubmission
 from .forms import TransactionForm, CategoryForm, BudgetForm
-from django.db import DatabaseError, transaction as db_transaction
+from django.db import DatabaseError, IntegrityError, transaction as db_transaction
 from django.db.models import F, Sum, Case, When, DecimalField
 from decimal import Decimal
 from django.http import JsonResponse
@@ -95,16 +95,23 @@ def add_transaction(request):
     if request.method == 'POST':
         form = TransactionForm(request.POST, user=request.user)
         if form.is_valid():
-            # The unique constraint also covers simultaneous retries.
-            values = {key: getattr(form.instance, key) for key in form.Meta.fields}
-            entry, created = Transaction.objects.get_or_create(
-                submission_id=form.cleaned_data['submission_id'],
-                defaults=dict(values, user=request.user),
-            )
-            if created or (entry.user_id == request.user.pk and all(
-                    getattr(entry, key) == value for key, value in values.items())):
+            token = form.cleaned_data['submission_id']
+            entry = form.save(commit=False)
+            entry.user = request.user
+            entry.submission_id = token
+            try:
+                with db_transaction.atomic():
+                    UsedSubmission.objects.create(pk=token)
+                    entry.save()
+            except IntegrityError:
+                if not UsedSubmission.objects.filter(pk=token).exists():
+                    raise
+                saved = Transaction.objects.filter(user=request.user, submission_id=token).first()
+                if saved and all(getattr(saved, key) == getattr(entry, key) for key in form.Meta.fields):
+                    return redirect('index')
+                form.add_error(None, 'This form was already submitted. Open Add Transaction for a new entry.')
+            else:
                 return redirect('index')
-            form.add_error(None, 'This form was already submitted. Open Add Transaction for a new entry.')
     else:
         form = TransactionForm(user=request.user)
 
@@ -189,14 +196,19 @@ def delete_transaction(request, transaction_id):
     # Get the transaction, ensuring it belongs to the user
     transaction = get_object_or_404(Transaction, id=transaction_id, user=request.user)
     
-    # We only allow deletion via POST request for security
     if request.method == 'POST':
-        transaction.delete()
-        return history_redirect(request)
-    
-    # If it's a GET request, we'll show a confirmation page
-    context = {'transaction': transaction}
-    return render(request, 'dashboard/transaction_confirm_delete.html', context)
+        if request.POST.get('revision') == str(transaction.revision):
+            # Include the revision in the DELETE itself to protect concurrent edits.
+            removed, _ = Transaction.objects.filter(
+                pk=transaction.pk, user=request.user, revision=transaction.revision
+            ).delete()
+            if removed:
+                return history_redirect(request)
+        transaction = get_object_or_404(Transaction, pk=transaction_id, user=request.user)
+        return render(request, 'dashboard/transaction_confirm_delete.html',
+                      {'transaction': transaction, 'conflict': True}, status=409)
+    return render(request, 'dashboard/transaction_confirm_delete.html', {'transaction': transaction})
+
 
 @login_required
 def get_chart_data(request):

@@ -89,3 +89,8 @@ class Budget(models.Model):
 
     def __str__(self):
         return f"{self.user.username}'s budget for {self.category.name} in {self.month.strftime('%B %Y')}"
+
+
+class UsedSubmission(models.Model):
+    """Keep only the form identifier after a transaction is deleted."""
+    id = models.UUIDField(primary_key=True, editable=False)

@@ -84,7 +84,8 @@ class DashboardTests(TestCase):
         for action in ('edit', 'delete'):
             link = f'/transactions/{action}/{rows[-1].pk}/?page=2'
             self.assertContains(second, link)
-            response = self.client.post(link, dict(self.expense, amount='8'))
+            revision = self.client.get(link).context['transaction'].revision
+            response = self.client.post(link, dict(self.expense, amount='8', revision=revision))
             self.assertEqual(response.url, '/?page=2#transactions')
             total = -113 if action == 'edit' else -105
             self.assertEqual(self.client.get('/?page=2').context['net_balance'], total)
@@ -126,4 +127,28 @@ class DashboardTests(TestCase):
         self.assertContains(response, str(token))
         self.assertFalse(Transaction.objects.exists())
         self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertEqual(Transaction.objects.count(), 1)
+
+    def test_stale_delete_requires_new_confirmation(self):
+        self.client.post('/transaction/add/', self.expense)
+        entry = Transaction.objects.get()
+        url = f'/transactions/delete/{entry.pk}/'
+        self.assertContains(self.client.get(url), 'name="revision" value="1"')
+        self.client.post(f'/transactions/edit/{entry.pk}/', dict(self.expense, amount='55'))
+        for data in ({}, {'revision': 1}):
+            response = self.client.post(url, data)
+            self.assertContains(response, 'Nothing was deleted', status_code=409)
+            self.assertContains(response, '$55.00', status_code=409)
+            self.assertEqual(Transaction.objects.get().amount, 55)
+        self.assertEqual(self.client.post(url, {'revision': 2}).status_code, 302)
+        self.assertFalse(Transaction.objects.exists())
+
+    def test_retry_cannot_restore_deleted_entry(self):
+        url = '/transaction/add/'
+        self.client.post(url, self.expense)
+        entry = Transaction.objects.get()
+        self.client.post(f'/transactions/delete/{entry.pk}/', {'revision': entry.revision})
+        self.assertContains(self.client.post(url, self.expense), 'already submitted')
+        self.assertFalse(Transaction.objects.exists())
+        self.client.post(url, dict(self.expense, submission_id=uuid4()))
         self.assertEqual(Transaction.objects.count(), 1)
