@@ -10,6 +10,9 @@
     </div>
 </div>
 
+{% if today %}
+<p class="text-muted">Totals, budgets and charts include transactions through {{ today }} (UTC). Scheduled entries appear in your history.</p>
+{% endif %}
 <!-- Summary Cards -->
 <div class="row">
     <div class="col-md-4">
@@ -100,7 +103,12 @@
         <tbody>
             {% for transaction in transactions %}
             <tr>
-                <td>{{ transaction.date }}</td>
+                <td>
+                    {{ transaction.date }}
+                    {% if transaction.date > today %}
+                        <span class="badge bg-secondary">Scheduled</span>
+                    {% endif %}
+                </td>
                 <td>
                     {% if transaction.type == 'INCOME' %}
                         <span class="badge bg-success">Income</span>
@@ -110,7 +118,12 @@
                 </td>
                 <td>{{ transaction.description|default:"-" }}</td>
                 <td>{{ transaction.category.name|default:"-" }}</td>
-                <td>${{ transaction.amount|floatformat:2 }}</td>
+                <td>
+                    ${{ transaction.amount|floatformat:2 }}
+                    {% if transaction.type == 'EXPENSE' and transaction.amount < 0 %}
+                        <small class="d-block text-muted">Treated as spending. Edit to correct the original sign.</small>
+                    {% endif %}
+                </td>
                 <td>
                     <a href="{% url 'edit_transaction' transaction.id %}?page={{ transactions.number }}" class="btn btn-sm btn-outline-info">Edit</a>
                     <a href="{% url 'delete_transaction' transaction.id %}?page={{ transactions.number }}" class="btn btn-sm btn-outline-danger">Delete</a>
