@@ -6,6 +6,9 @@
 {% block content %}
 <div class="container">
     <h2 class="mt-4">Confirm Deletion</h2>
+    {% if conflict %}
+    <div class="alert alert-warning" role="alert">Nothing was deleted. The confirmation is out of date. Review the latest details before confirming again.</div>
+    {% endif %}
     <p>Are you sure you want to delete the following transaction?</p>
     
     <div class="card my-4">
@@ -13,12 +16,14 @@
             <p><strong>Date:</strong> {{ transaction.date }}</p>
             <p><strong>Type:</strong> {{ transaction.type }}</p>
             <p><strong>Amount:</strong> ${{ transaction.amount|floatformat:2 }}</p>
+            <p><strong>Category</strong> {{ transaction.category|default:"—" }}</p>
             <p><strong>Description:</strong> {{ transaction.description|default:"-" }}</p>
         </div>
     </div>
     
     <form method="post">
         {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ transaction.revision }}">
         <button type="submit" class="btn btn-danger">Yes, Delete</button>
         <a href="{% url 'index' %}" class="btn btn-secondary">Cancel</a>
     </form>
