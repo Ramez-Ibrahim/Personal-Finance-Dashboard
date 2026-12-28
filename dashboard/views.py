@@ -65,15 +65,15 @@ def index(request):
         ).aggregate(total_spent=Sum('counted_amount'))['total_spent'] or Decimal('0.00')
         
         remaining = budget.amount - spent
-        # Calculate progress percentage, ensuring we don't divide by zero
-        progress_percent = (spent / budget.amount * 100) if budget.amount > 0 else 0
+        # A percentage is undefined for legacy budgets without a positive limit.
+        progress_percent = round(spent / budget.amount * 100, 2) if budget.amount > 0 else None
         
         budget_progress_list.append({
             'category_name': budget.category.name,
             'budget_amount': budget.amount,
             'spent': spent,
             'remaining': remaining,
-            'progress_percent': round(progress_percent, 2),
+            'progress_percent': progress_percent,
         })
 
     context = {

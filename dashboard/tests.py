@@ -195,3 +195,27 @@ class DashboardTests(TestCase):
         self.assertEqual(response.context['budget_progress_list'][0]['spent'], 55)
         clock.return_value = date(2027, 2, 1)
         self.assertEqual(self.client.get('/').context['net_balance'], 125)
+
+    def test_legacy_zero_budget_shows_spending_without_percentage(self):
+        today = timezone.localdate()
+        budget = Budget.objects.create(user=self.user, category=self.category,
+                                       month=today.replace(day=1), amount=0)
+        response = self.client.get('/')
+        self.assertContains(response, 'No spending yet.')
+        self.assertNotContains(response, 'role="progressbar"')
+        Transaction.objects.create(user=self.user, category=self.category,
+                                   type='EXPENSE', date=today, amount=Decimal('25.50'))
+        response = self.client.get('/')
+        self.assertContains(response, '$25.50 over budget.')
+        self.assertContains(response, 'Set a positive budget to see progress.')
+        self.assertNotContains(response, 'role="progressbar"')
+        self.assertIsNone(response.context['budget_progress_list'][0]['progress_percent'])
+        self.assertEqual(response.context['net_balance'], Decimal('-25.50'))
+        budget.refresh_from_db()
+        self.assertEqual(budget.amount, 0)
+        budget.amount = 50
+        budget.save()
+        response = self.client.get('/')
+        self.assertContains(response, '51.00%')
+        self.assertContains(response, 'role="progressbar"')
+        self.assertNotContains(response, 'Set a positive budget')
